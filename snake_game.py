@@ -1,6 +1,7 @@
 import pygame
 import sys
 import random
+from collections import deque
 
 # Constants
 CELL_SIZE = 20
@@ -59,6 +60,48 @@ def random_cell(exclude):
             return x, y
 
 
+def bfs_path_to_food(snake, food, grid_width, grid_height):
+    """Find shortest path from snake head to food using BFS.
+
+    Returns a list of direction tuples [(dx,dy), ...] representing steps from head
+    to food. If no path found returns empty list.
+    """
+    head = snake[0]
+    if head == food:
+        return []
+
+    # Treat body except tail as obstacles (tail will move)
+    blocked = set(snake[:-1])
+
+    queue = deque([(head, [])])
+    visited = {head}
+
+    directions = [(0, -1), (0, 1), (-1, 0), (1, 0)]  # up, down, left, right
+
+    while queue:
+        (x, y), path = queue.popleft()
+
+        for dx, dy in directions:
+            nx, ny = x + dx, y + dy
+
+            # Check bounds
+            if not (0 <= nx < grid_width and 0 <= ny < grid_height):
+                continue
+
+            if (nx, ny) in blocked or (nx, ny) in visited:
+                continue
+
+            new_path = path + [(dx, dy)]
+
+            if (nx, ny) == food:
+                return new_path
+
+            visited.add((nx, ny))
+            queue.append(((nx, ny), new_path))
+
+    return []
+
+
 class Snowflake:
     def __init__(self):
         self.x = random.uniform(0, SCREEN_WIDTH)
@@ -81,6 +124,7 @@ class Game:
         self.state = "MENU"
         self.speed_choice = "MEDIUM"
         self.theme_choice = "DEFAULT"
+        self.autoplay = False
         self.reset()
 
     def reset(self):
@@ -92,6 +136,7 @@ class Game:
         self.score = 0
         self.game_over = False
         self.snowflakes = [Snowflake() for _ in range(80)]
+        self.ai_path = []
 
     def spawn_food(self):
         self.food = random_cell(self.snake)
@@ -125,20 +170,63 @@ class Game:
 
     def handle_playing_event(self, event):
         if event.type == pygame.KEYDOWN:
-            if event.key in (pygame.K_UP, pygame.K_w) and self.direction != (0, 1):
-                self.next_direction = (0, -1)
-            elif event.key in (pygame.K_DOWN, pygame.K_s) and self.direction != (0, -1):
-                self.next_direction = (0, 1)
-            elif event.key in (pygame.K_LEFT, pygame.K_a) and self.direction != (1, 0):
-                self.next_direction = (-1, 0)
-            elif event.key in (pygame.K_RIGHT, pygame.K_d) and self.direction != (
-                -1,
-                0,
-            ):
-                self.next_direction = (1, 0)
-            elif event.key == pygame.K_ESCAPE:
+            # Toggle autoplay with P
+            if event.key == pygame.K_p:
+                self.autoplay = not self.autoplay
+                return
+
+            # Only accept manual input when autoplay is off
+            if not self.autoplay:
+                if event.key in (pygame.K_UP, pygame.K_w) and self.direction != (0, 1):
+                    self.next_direction = (0, -1)
+                elif event.key in (pygame.K_DOWN, pygame.K_s) and self.direction != (
+                    0,
+                    -1,
+                ):
+                    self.next_direction = (0, 1)
+                elif event.key in (pygame.K_LEFT, pygame.K_a) and self.direction != (
+                    1,
+                    0,
+                ):
+                    self.next_direction = (-1, 0)
+                elif event.key in (pygame.K_RIGHT, pygame.K_d) and self.direction != (
+                    -1,
+                    0,
+                ):
+                    self.next_direction = (1, 0)
+
+            if event.key == pygame.K_ESCAPE:
                 pygame.quit()
                 sys.exit()
+
+    def get_ai_direction(self):
+        """Compute next move using BFS towards the food, fallback to safe move."""
+        path = bfs_path_to_food(self.snake, self.food, GRID_WIDTH, GRID_HEIGHT)
+        if path:
+            dx, dy = path[0]
+            # avoid reversing directly
+            if (dx, dy) == (-self.direction[0], -self.direction[1]):
+                return self.direction
+            return dx, dy
+
+        # Fallback: choose any safe non-reverse direction
+        head = self.snake[0]
+        directions = [(0, -1), (0, 1), (-1, 0), (1, 0)]
+        safe = []
+        for dx, dy in directions:
+            nx, ny = head[0] + dx, head[1] + dy
+            if (
+                0 <= nx < GRID_WIDTH
+                and 0 <= ny < GRID_HEIGHT
+                and (nx, ny) not in self.snake
+            ):
+                if (dx, dy) != (-self.direction[0], -self.direction[1]):
+                    safe.append((dx, dy))
+
+        if safe:
+            return random.choice(safe)
+
+        return self.direction
 
     def update(self, dt):
         if self.state == "PLAYING" and not self.game_over:
@@ -226,6 +314,8 @@ class Game:
         draw_text(screen, f"Score: {self.score}", (10, 10), theme["text"])
         draw_text(screen, f"Speed: {self.speed_choice}", (10, 34), theme["text"])
         draw_text(screen, f"Theme: {self.theme_choice}", (10, 58), theme["text"])
+        autoplay_status = "ON" if self.autoplay else "OFF"
+        draw_text(screen, f"Autoplay (P): {autoplay_status}", (10, 82), theme["text"])
 
         if self.game_over:
             draw_text(
@@ -275,6 +365,9 @@ class Game:
                 # step when enough time accumulated
                 while tick_accumulator >= tick_interval:
                     tick_accumulator -= tick_interval
+                    # AI decides next move when autoplay is enabled
+                    if self.autoplay:
+                        self.next_direction = self.get_ai_direction()
                     self.step()
 
             # state transitions
@@ -319,6 +412,12 @@ class Game:
                     screen,
                     "Press Enter to Start",
                     (SCREEN_WIDTH // 2 - 110, SCREEN_HEIGHT - 80),
+                    THEMES[self.theme_choice]["text"],
+                )
+                draw_text(
+                    screen,
+                    "During play: P = Toggle Autoplay",
+                    (SCREEN_WIDTH // 2 - 140, SCREEN_HEIGHT - 50),
                     THEMES[self.theme_choice]["text"],
                 )
             else:
